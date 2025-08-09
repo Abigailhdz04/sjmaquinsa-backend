@@ -67,8 +67,16 @@ const collectionName = 'ubicaciones';
 let mongoClient = null;
 let mongoDB = null;
 
-// Función para conectar a MongoDB
+// Función para conectar a MongoDB (OPCIONAL - solo respaldo)
 async function connectToMongoDB() {
+  // Si no hay MongoDB configurado o es localhost, no intentar conectar en producción
+  if (!mongoUri || 
+      mongoUri === 'mongodb://localhost:27017/' || 
+      process.env.NODE_ENV === 'production' && mongoUri.includes('localhost')) {
+    console.log('⚠️ MongoDB no configurado o en localhost - usando solo Firebase');
+    return null;
+  }
+
   if (mongoClient && mongoDB) {
     return mongoDB;
   }
@@ -89,7 +97,8 @@ async function connectToMongoDB() {
     return mongoDB;
   } catch (error) {
     console.error('❌ Error conectando a MongoDB:', error.message);
-    throw error;
+    console.log('📡 Continuando solo con Firebase...');
+    return null;
   }
 }
 
@@ -155,7 +164,7 @@ app.get('/api/test', async (req, res) => {
       timestamp: new Date().toISOString(),
       environment: process.env.NODE_ENV || 'development',
       port: PORT,
-      mongodb: mongoDB ? 'Conectado' : 'Desconectado',
+      mongodb: mongoDB ? 'Conectado' : 'Solo Firebase (normal en Railway)',
       firebase: 'Conectado',
       rutaConsultada: 'mongoSync/ubicaciones',
       muestraUbicaciones: muestra,
@@ -242,20 +251,26 @@ app.post('/api/ubicaciones', async (req, res) => {
     const registroFirebase = sanitizeKeys(registroCompleto);
     await firebaseDb.ref(`mongoSync/ubicaciones/${numeroAUsar}`).set(registroFirebase);
     
-    // Guardar en MongoDB también (como respaldo)
-    const database = await connectToMongoDB();
-    const collection = database.collection(collectionName);
-    
-    await collection.updateOne(
-      { _id: nuevoRegistro._id },
-      { 
-        $set: {
-          ...registroCompleto,
-          numeroFirebase: parseInt(numeroAUsar)
-        }
-      },
-      { upsert: true }
-    );
+    // Guardar en MongoDB también (solo si está disponible)
+    try {
+      const database = await connectToMongoDB();
+      if (database) {
+        const collection = database.collection(collectionName);
+        await collection.updateOne(
+          { _id: nuevoRegistro._id },
+          { 
+            $set: {
+              ...registroCompleto,
+              numeroFirebase: parseInt(numeroAUsar)
+            }
+          },
+          { upsert: true }
+        );
+        console.log('✅ También guardado en MongoDB como respaldo');
+      }
+    } catch (mongoError) {
+      console.log('⚠️ No se pudo guardar en MongoDB (usando solo Firebase)');
+    }
     
     console.log(`✅ Registro ${numeroExistente ? 'actualizado' : 'creado'}: ${nuevoRegistro._id} (Número: ${numeroAUsar})`);
     
@@ -263,7 +278,7 @@ app.post('/api/ubicaciones', async (req, res) => {
       mensaje: `Registro ${numeroExistente ? 'actualizado' : 'creado'} exitosamente`,
       _id: nuevoRegistro._id,
       numero: parseInt(numeroAUsar),
-      guardadoEn: ['Firebase ubicaciones/', 'MongoDB'],
+      guardadoEn: mongoDB ? ['Firebase ubicaciones/', 'MongoDB'] : ['Firebase ubicaciones/'],
       timestamp: ahora
     });
     
@@ -437,10 +452,17 @@ app.delete('/api/ubicaciones/:id', async (req, res) => {
     // Eliminar de Firebase
     await firebaseDb.ref(`mongoSync/ubicaciones/${numeroAEliminar}`).remove();
     
-    // Eliminar de MongoDB también
-    const database = await connectToMongoDB();
-    const collection = database.collection(collectionName);
-    await collection.deleteOne({ _id: id });
+    // Eliminar de MongoDB también (solo si está disponible)
+    try {
+      const database = await connectToMongoDB();
+      if (database) {
+        const collection = database.collection(collectionName);
+        await collection.deleteOne({ _id: id });
+        console.log('✅ También eliminado de MongoDB');
+      }
+    } catch (mongoError) {
+      console.log('⚠️ No se pudo eliminar de MongoDB (usando solo Firebase)');
+    }
     
     console.log(`🗑️ Registro eliminado: ${id} (Número: ${numeroAEliminar})`);
     
@@ -488,10 +510,17 @@ app.use((error, req, res, next) => {
   });
 });
 
-// Función para iniciar el servidor
+// Función para iniciar el servidor (CORREGIDA PARA RAILWAY)
 async function startServer() {
   try {
-    await connectToMongoDB();
+    // ✅ Intentar conectar a MongoDB pero NO fallar si no se puede
+    try {
+      await connectToMongoDB();
+      console.log('✅ MongoDB conectado como respaldo');
+    } catch (error) {
+      console.log('⚠️ MongoDB no disponible, usando solo Firebase');
+      console.log('📡 Esto es normal en Railway sin MongoDB configurado');
+    }
     
     app.listen(PORT, '0.0.0.0', () => {
       console.log('🚀 ============================================');
@@ -501,11 +530,11 @@ async function startServer() {
       console.log(`🧪 Test endpoint: puerto ${PORT}/api/test`);
       console.log(`🔢 Next number: puerto ${PORT}/api/next-number`);
       console.log('🔥 Firebase: Conectado a mongoSync/ubicaciones/');
-      console.log('🍃 MongoDB: Conectado como respaldo');
+      console.log('🍃 MongoDB: ' + (mongoDB ? 'Conectado como respaldo' : 'Solo Firebase (OK)'));
       console.log('🚀 ============================================');
     });
   } catch (error) {
-    console.error('❌ Error al iniciar el servidor:', error);
+    console.error('❌ Error crítico al iniciar el servidor:', error);
     process.exit(1);
   }
 }
